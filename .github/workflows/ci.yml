@@ -1,0 +1,36 @@
+
+name: NetGuard CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build NetGuard
+        run: cmake --build build --config Release
+
+      - name: Verify Linux application
+        if: runner.os == 'Linux'
+        run: ./build/netguard --version
+
+      - name: Verify Windows application
+        if: runner.os == 'Windows'
+        run: ./build/Release/netguard.exe --version
