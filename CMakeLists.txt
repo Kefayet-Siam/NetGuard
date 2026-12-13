@@ -18,6 +18,7 @@ add_library(netguard_core STATIC
     src/behavior_profile.cpp
     src/anomaly_detector.cpp
     src/alert_formatter.cpp
+    src/baseline_store.cpp
 )
 target_include_directories(netguard_core PUBLIC
     ${PROJECT_SOURCE_DIR}/include
