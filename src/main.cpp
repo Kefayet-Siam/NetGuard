@@ -1,76 +1,318 @@
 
-
 #include "netguard/pcap_reader.hpp"
+#include "netguard/traffic_aggregator.hpp"
+#include "netguard/behavior_profile.hpp"
+#include "netguard/anomaly_detector.hpp"
+#include "netguard/alert_formatter.hpp"
+#include "netguard/baseline_store.hpp"
 
 #include <iostream>
-#include <set>
 #include <string>
 #include <string_view>
-#include <exception>
+#include <set>
+#include <charconv>
+#include <stdexcept>
+#include <system_error>
+
+using namespace netguard;
 
 namespace {
+
+constexpr std::uint64_t windowSeconds = 60;
 
 void printHelp() {
     std::cout
         << "NetGuard v0.1.0\n"
-        << "Network Intrusion Detection System\n\n"
-        << "Usage:\n"
+        << "Adaptive Network Intrusion Detection System\n\n"
+        << "Available commands:\n"
         << "  netguard --version\n"
         << "  netguard --help\n"
-        << "  netguard inspect <file.pcap> <local-ip> [more-ips]\n";
+        << "  netguard inspect <pcap> <local-ip> [more-ips]\n"
+        << "  netguard learn <storage> <pcap> <local-ip> [more-ips]\n"
+        << "  netguard analyze <storage> <pcap> <local-ip> [more-ips]\n"
+        << "  netguard propose <storage> <pcap> <local-ip> [more-ips]\n"
+        << "  netguard profiles <storage>\n"
+        << "  netguard audit <storage>\n"
+        << "  netguard approve <storage> <device-ip> <version> <reason>\n"
+        << "  netguard reject <storage> <device-ip> <version> <reason>\n"
+        << "  netguard rollback <storage> <device-ip> <version> <reason>\n";
+}
+
+std::set<std::string> collectIps(
+    int argc,
+    char* argv[],
+    int start
+) {
+    std::set<std::string> addresses;
+
+    for (int i = start; i < argc; ++i) {
+        addresses.insert(argv[i]);
+    }
+
+    return addresses;
+}
+
+std::uint64_t parseVersion(
+    std::string_view value
+) {
+    std::uint64_t version = 0;
+
+    auto [end, error] = std::from_chars(
+        value.data(),
+        value.data() + value.size(),
+        version
+    );
+
+    if (error != std::errc{} ||
+        end != value.data() + value.size() ||
+        version == 0) {
+        throw std::invalid_argument(
+            "Invalid baseline version."
+        );
+    }
+
+    return version;
+}
+
+std::string protocolName(Protocol protocol) {
+    switch (protocol) {
+        case Protocol::TCP: return "TCP";
+        case Protocol::UDP: return "UDP";
+        case Protocol::ICMP: return "ICMP";
+        default: return "OTHER";
+    }
+}
+
+std::string statusName(ProfileStatus status) {
+    switch (status) {
+        case ProfileStatus::Active: return "ACTIVE";
+        case ProfileStatus::Pending: return "PENDING";
+        case ProfileStatus::Archived: return "ARCHIVED";
+        case ProfileStatus::Rejected: return "REJECTED";
+    }
+
+    return "UNKNOWN";
+}
+
+void printDetection(const DetectionResult& result) {
+    std::cout
+        << "\n----------------------------------------\n"
+        << "Device: " << result.deviceIp << '\n'
+        << "Timestamp: " << result.timestamp << '\n'
+        << "Severity: "
+        << AlertFormatter::severityName(result.severity)
+        << '\n'
+        << "Risk Score: ";
+
+    if (result.riskScore.has_value()) {
+        std::cout << *result.riskScore << "/100\n";
+    } else {
+        std::cout << "Unknown\n";
+    }
+
+    for (const auto& message :
+         AlertFormatter::explain(result)) {
+
+        std::cout
+            << "EN: " << message.english << '\n'
+            << "BN: " << message.bangla << '\n';
+    }
 }
 
 } // anonymous namespace
 
 int main(int argc, char* argv[]) {
-    if (argc == 1 ||
-        (argc == 2 && std::string_view(argv[1]) == "--help")) {
+
+    if (argc == 1) {
         printHelp();
         return 0;
     }
 
-    if (argc == 2 &&
-        std::string_view(argv[1]) == "--version") {
+    const std::string command = argv[1];
+
+    if (command == "--version" && argc == 2) {
         std::cout << "NetGuard v0.1.0\n";
         return 0;
     }
 
-    if (std::string_view(argv[1]) != "inspect" || argc < 4) {
-        std::cerr << "Invalid command.\n";
+    if (command == "--help" && argc == 2) {
         printHelp();
-        return 2;
+        return 0;
     }
 
     try {
-        std::set<std::string> localIps;
 
-        for (int i = 3; i < argc; ++i) {
-            localIps.insert(argv[i]);
+        if (command == "inspect" && argc >= 4) {
+
+            auto observations = PcapReader::read(
+                argv[2],
+                collectIps(argc, argv, 3)
+            );
+
+            std::cout
+                << "Observations: "
+                << observations.size() << '\n';
+
+            for (const auto& item : observations) {
+
+                std::cout
+                    << item.deviceIp
+                    << " | Peer: " << item.peerIp
+                    << " | Protocol: "
+                    << protocolName(item.protocol)
+                    << " | Bytes: " << item.bytes
+                    << " | Direction: "
+                    << (item.direction == Direction::Outbound
+                        ? "OUT" : "IN")
+                    << '\n';
+            }
+
+            return 0;
         }
 
-        auto observations = netguard::PcapReader::read(
-            argv[2], localIps
-        );
+        if ((command == "learn" ||
+             command == "analyze" ||
+             command == "propose") && argc >= 5) {
 
-        std::cout << "\n[NetGuard Analysis]\n";
-        std::cout << "Observations: "
-                  << observations.size() << '\n';
+            auto store = BaselineStore::load(argv[2]);
 
-        for (const auto& item : observations) {
-            std::cout << item.deviceIp
-                      << " | Peer: " << item.peerIp
-                      << " | Bytes: " << item.bytes
-                      << " | Direction: "
-                      << (item.direction ==
-                          netguard::Direction::Outbound
-                          ? "OUT" : "IN")
-                      << '\n';
+            auto observations = PcapReader::read(
+                argv[3],
+                collectIps(argc, argv, 4)
+            );
+
+            auto windows = TrafficAggregator::aggregate(
+                observations,
+                windowSeconds
+            );
+
+            if (windows.empty()) {
+                throw std::runtime_error(
+                    "No matching network traffic found."
+                );
+            }
+
+            if (command == "analyze") {
+
+                for (const auto& window : windows) {
+
+                    const auto* baseline =
+                        store.active(window.deviceIp);
+
+                    if (baseline != nullptr &&
+                        baseline->windowSeconds != windowSeconds) {
+
+                        throw std::runtime_error(
+                            "Baseline window duration mismatch."
+                        );
+                    }
+
+                    auto result = AnomalyDetector::detect(
+                        window,
+                        baseline ? &baseline->profile : nullptr
+                    );
+
+                    printDetection(result);
+                }
+
+                return 0;
+            }
+
+            auto profiles = BehaviorProfiler::learn(windows);
+
+            for (const auto& [ip, profile] : profiles) {
+
+                if (command == "learn") {
+                    store.addInitial(profile, windowSeconds);
+                } else {
+                    store.propose(profile, windowSeconds);
+                }
+
+                std::cout
+                    << "Processed profile: "
+                    << ip << '\n';
+            }
+
+            store.save(argv[2]);
+
+            std::cout << "Baseline storage saved.\n";
+
+            return 0;
         }
 
-        return 0;
+        if (command == "profiles" && argc == 3) {
+
+            auto store = BaselineStore::load(argv[2]);
+
+            for (const auto& entry : store.history()) {
+
+                std::cout
+                    << entry.profile.deviceIp
+                    << " | Version: " << entry.version
+                    << " | Status: " << statusName(entry.status)
+                    << " | Training windows: "
+                    << entry.profile.trainingWindows
+                    << '\n';
+            }
+
+            return 0;
+        }
+
+        if (command == "audit" && argc == 3) {
+
+            auto store = BaselineStore::load(argv[2]);
+
+            for (const auto& event : store.auditLog()) {
+
+                std::cout
+                    << event.timestamp
+                    << " | Device: " << event.deviceIp
+                    << " | Version: " << event.version
+                    << " | Action: " << event.action
+                    << " | Reason: " << event.reason
+                    << '\n';
+            }
+
+            return 0;
+        }
+
+        if ((command == "approve" ||
+             command == "reject" ||
+             command == "rollback") && argc == 6) {
+
+            auto store = BaselineStore::load(argv[2]);
+
+            const std::string device = argv[3];
+            const auto version = parseVersion(argv[4]);
+            const std::string reason = argv[5];
+
+            if (command == "approve") {
+                store.approve(device, version, reason);
+            } else if (command == "reject") {
+                store.reject(device, version, reason);
+            } else {
+                store.rollback(device, version, reason);
+            }
+
+            store.save(argv[2]);
+
+            std::cout << "Baseline updated successfully.\n";
+
+            return 0;
+        }
+
+        std::cerr << "Invalid command or arguments.\n";
+
+        printHelp();
+
+        return 2;
 
     } catch (const std::exception& error) {
-        std::cerr << "Error: " << error.what() << '\n';
+
+        std::cerr
+            << "NetGuard Error: "
+            << error.what() << '\n';
+
         return 1;
     }
 }
