@@ -46,7 +46,7 @@ jobs:
 
       - name: Upload test reports
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: NetGuard-Test-Reports-${{ matrix.os }}
           path: build/test-artifacts/cli-report/
