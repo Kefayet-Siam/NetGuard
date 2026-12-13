@@ -19,6 +19,7 @@ add_library(netguard_core STATIC
     src/alert_formatter.cpp
     src/baseline_store.cpp
     src/baseline_persistence.cpp
+    src/report_exporter.cpp
 )
 
 target_include_directories(netguard_core PUBLIC
