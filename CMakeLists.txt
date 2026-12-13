@@ -17,6 +17,7 @@ add_library(netguard_core STATIC
     src/traffic_aggregator.cpp
     src/behavior_profile.cpp
     src/anomaly_detector.cpp
+    src/alert_formatter.cpp
 )
 target_include_directories(netguard_core PUBLIC
     ${PROJECT_SOURCE_DIR}/include
@@ -28,7 +29,7 @@ target_link_libraries(netguard PRIVATE netguard_core)
 
 foreach(target netguard_core netguard)
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W4)
+    target_compile_options(${target} PRIVATE /W4 /utf-8)
     else()
         target_compile_options(${target} PRIVATE
             -Wall -Wextra -Wpedantic
