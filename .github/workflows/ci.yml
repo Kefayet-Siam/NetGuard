@@ -4,22 +4,261 @@ name: NetGuard CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build on ${{ matrix.os }}
+  build-and-test:
+    name: Build and Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
 
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
 
     steps:
-      - name: Checkout source code
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Configure functional tests
+        shell: bash
+        run: |
+          cat > ci_functional_tests.cpp <<'CPP'
+          #include "netguard/pcap_reader.hpp"
+          #include "netguard/traffic_aggregator.hpp"
+          #include "netguard/behavior_profile.hpp"
+          #include "netguard/anomaly_detector.hpp"
+          #include "netguard/alert_formatter.hpp"
+          #include "netguard/baseline_store.hpp"
+
+          #include <array>
+          #include <filesystem>
+          #include <fstream>
+          #include <iostream>
+          #include <stdexcept>
+
+          using namespace netguard;
+
+          void check(bool condition, const char* message) {
+              if (!condition) {
+                  throw std::runtime_error(message);
+              }
+              std::cout << "[PASS] " << message << '\n';
+          }
+
+          void write32(std::ostream& out, std::uint32_t value) {
+              for (int i = 0; i < 4; ++i) {
+                  out.put(static_cast<char>((value >> (8 * i)) & 255));
+              }
+          }
+
+          void createPcap() {
+              std::ofstream out("test.pcap", std::ios::binary);
+
+              write32(out, 0xa1b2c3d4);
+              write32(out, 0x00040002);
+              write32(out, 0);
+              write32(out, 0);
+              write32(out, 65535);
+              write32(out, 1);
+
+              std::array<unsigned char, 34> packet{};
+
+              packet[12] = 0x08;
+              packet[13] = 0x00;
+              packet[14] = 0x45;
+              packet[17] = 20;
+              packet[22] = 64;
+              packet[23] = 17;
+
+              packet[26] = 192;
+              packet[27] = 168;
+              packet[28] = 1;
+              packet[29] = 105;
+
+              packet[30] = 192;
+              packet[31] = 0;
+              packet[32] = 2;
+              packet[33] = 10;
+
+              for (int i = 0; i < 6; ++i) {
+                  write32(out, 1700000040 + i * 60);
+                  write32(out, 0);
+                  write32(out, 34);
+                  write32(out, 34);
+
+                  out.write(
+                      reinterpret_cast<const char*>(packet.data()),
+                      packet.size()
+                  );
+              }
+
+              out.close();
+
+              if (!out) {
+                  throw std::runtime_error("PCAP creation failed");
+              }
+          }
+
+          int main() {
+              try {
+                  const std::string device = "192.168.1.105";
+
+                  createPcap();
+
+                  auto observations =
+                      PcapReader::read("test.pcap", {device});
+
+                  check(observations.size() == 6,
+                        "PCAP packet reader");
+
+                  check(observations.front().protocol == Protocol::UDP,
+                        "Protocol identification");
+
+                  auto windows =
+                      TrafficAggregator::aggregate(observations);
+
+                  check(windows.size() == 6,
+                        "Traffic aggregation");
+
+                  auto profiles = BehaviorProfiler::learn(windows);
+
+                  check(profiles.contains(device),
+                        "Device behavior learning");
+
+                  auto profile = profiles.at(device);
+
+                  auto normal = AnomalyDetector::detect(
+                      windows.front(), &profile
+                  );
+
+                  check(normal.severity == Severity::Normal,
+                        "Normal traffic detection");
+
+                  auto changed = windows.front();
+
+                  changed.totalPackets = 1000;
+                  changed.totalBytes = 100000;
+                  changed.outboundBytes = 100000;
+
+                  changed.uniquePeers = {
+                      "192.0.2.20",
+                      "192.0.2.21",
+                      "192.0.2.22",
+                      "192.0.2.23"
+                  };
+
+                  auto anomaly = AnomalyDetector::detect(
+                      changed, &profile
+                  );
+
+                  check(anomaly.severity == Severity::High,
+                        "Anomaly detection");
+
+                  check(anomaly.riskScore.has_value() &&
+                        *anomaly.riskScore >= 65,
+                        "Dynamic risk scoring");
+
+                  check(!AlertFormatter::explain(anomaly).empty(),
+                        "Explainable security alerts");
+
+                  auto unknown = AnomalyDetector::detect(
+                      changed, nullptr
+                  );
+
+                  check(unknown.severity == Severity::Unknown &&
+                        !unknown.riskScore.has_value(),
+                        "Unknown device handling");
+
+                  BaselineStore store;
+
+                  store.addInitial(profile);
+                  store.propose(profile);
+
+                  check(store.active(device) != nullptr &&
+                        store.active(device)->version == 1,
+                        "Pending baseline isolation");
+
+                  store.approve(device, 2, "Verified test data");
+
+                  check(store.active(device)->version == 2,
+                        "Baseline approval");
+
+                  store.rollback(device, 1, "Restore baseline");
+
+                  check(store.active(device)->version == 1,
+                        "Baseline rollback");
+
+                  store.propose(profile);
+                  store.reject(device, 3, "Rejected test candidate");
+
+                  check(store.active(device)->version == 1,
+                        "Baseline rejection");
+
+                  store.save("test-baselines.dat");
+
+                  auto restored =
+                      BaselineStore::load("test-baselines.dat");
+
+                  check(restored.active(device) != nullptr &&
+                        restored.active(device)->version == 1,
+                        "Persistent baseline storage");
+
+                  check(restored.history().size() == 3,
+                        "Version history recovery");
+
+                  check(restored.auditLog().size() == 6,
+                        "Audit log recovery");
+
+                  restored.save("test-baselines.dat");
+
+                  check(
+                      BaselineStore::load("test-baselines.dat")
+                          .history().size() == 3,
+                      "Existing storage replacement"
+                  );
+
+                  std::filesystem::remove("test-baselines.dat");
+                  std::filesystem::remove("test.pcap");
+
+                  std::cout << "\nAll NetGuard tests passed.\n";
+
+                  return 0;
+
+              } catch (const std::exception& error) {
+                  std::cerr << "[FAIL] " << error.what() << '\n';
+                  return 1;
+              }
+          }
+          CPP
+
+          cat >> CMakeLists.txt <<'CMAKE'
+
+          enable_testing()
+
+          add_executable(
+              netguard_functional_tests
+              ci_functional_tests.cpp
+          )
+
+          target_link_libraries(
+              netguard_functional_tests
+              PRIVATE netguard_core
+          )
+
+          add_test(
+              NAME NetGuardFunctionalTests
+              COMMAND netguard_functional_tests
+          )
+
+          add_test(
+              NAME NetGuardVersionTest
+              COMMAND netguard --version
+          )
+          CMAKE
 
       - name: Configure CMake
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -27,10 +266,5 @@ jobs:
       - name: Build NetGuard
         run: cmake --build build --config Release
 
-      - name: Verify Linux application
-        if: runner.os == 'Linux'
-        run: ./build/netguard --version
-
-      - name: Verify Windows application
-        if: runner.os == 'Windows'
-        run: ./build/Release/netguard.exe --version
+      - name: Run automated tests
+        run: ctest --test-dir build -C Release --output-on-failure --verbose
