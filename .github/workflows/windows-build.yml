@@ -1,0 +1,106 @@
+
+name: NetGuard Windows Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/windows-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Configure offline build
+        run: cmake -S . -B build-offline -A x64 -DBUILD_TESTING=ON -DNETGUARD_ENABLE_LIVE_CAPTURE=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+
+      - name: Build offline executable
+        run: cmake --build build-offline --config Release
+
+      - name: Run functional tests
+        run: ctest --test-dir build-offline -C Release --output-on-failure
+
+      - name: Download Npcap SDK
+        shell: pwsh
+        run: |
+          $sdkZip = "$env:RUNNER_TEMP\npcap-sdk.zip"
+          $sdkDir = "$env:RUNNER_TEMP\npcap-sdk"
+
+          Invoke-WebRequest `
+            -Uri "https://npcap.com/dist/npcap-sdk-1.17.zip" `
+            -OutFile $sdkZip
+
+          Expand-Archive `
+            -Path $sdkZip `
+            -DestinationPath $sdkDir `
+            -Force
+
+          if (!(Test-Path "$sdkDir\Include\pcap.h")) {
+            throw "Npcap header not found"
+          }
+
+          if (!(Test-Path "$sdkDir\Lib\x64\wpcap.lib")) {
+            throw "Npcap x64 library not found"
+          }
+
+          "NPCAP_SDK=$sdkDir" >> $env:GITHUB_ENV
+
+      - name: Configure live capture build
+        shell: pwsh
+        run: |
+          cmake -S . -B build-live -A x64 `
+            -DBUILD_TESTING=OFF `
+            -DNETGUARD_ENABLE_LIVE_CAPTURE=ON `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            "-DPCAP_INCLUDE_DIR=$env:NPCAP_SDK\Include" `
+            "-DPCAP_LIBRARY=$env:NPCAP_SDK\Lib\x64\wpcap.lib"
+
+      - name: Build live capture executable
+        run: cmake --build build-live --config Release
+
+      - name: Prepare Windows packages
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package-offline
+          New-Item -ItemType Directory -Force package-live
+
+          Copy-Item build-offline/Release/netguard.exe package-offline/
+          Copy-Item build-live/Release/netguard.exe package-live/
+
+          Copy-Item README.md package-offline/
+          Copy-Item README.md package-live/
+
+          Copy-Item LICENSE package-offline/
+          Copy-Item LICENSE package-live/
+
+          Copy-Item build-offline/test-artifacts/trusted.pcap package-offline/
+          Copy-Item build-offline/test-artifacts/observed.pcap package-offline/
+
+          Copy-Item build-offline/test-artifacts/cli-report package-offline/demo-report -Recurse
+
+          (Get-FileHash package-offline/netguard.exe -Algorithm SHA256).Hash |
+            Set-Content package-offline/SHA256.txt
+
+          (Get-FileHash package-live/netguard.exe -Algorithm SHA256).Hash |
+            Set-Content package-live/SHA256.txt
+
+      - name: Upload offline package
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetGuard-Windows-x64-Offline
+          path: package-offline/
+          if-no-files-found: error
+
+      - name: Upload live capture package
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetGuard-Windows-x64-Live
+          path: package-live/
+          if-no-files-found: error
