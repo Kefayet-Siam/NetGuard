@@ -5,12 +5,16 @@
 #include "netguard/anomaly_detector.hpp"
 #include "netguard/alert_formatter.hpp"
 #include "netguard/baseline_store.hpp"
+#include "netguard/report_exporter.hpp"
+#include "netguard/dashboard_exporter.hpp"
 
 #include <iostream>
 #include <string>
 #include <string_view>
 #include <set>
+#include <vector>
 #include <charconv>
+#include <filesystem>
 #include <stdexcept>
 #include <system_error>
 
@@ -30,6 +34,7 @@ void printHelp() {
         << "  netguard inspect <pcap> <local-ip> [more-ips]\n"
         << "  netguard learn <storage> <pcap> <local-ip> [more-ips]\n"
         << "  netguard analyze <storage> <pcap> <local-ip> [more-ips]\n"
+        << "  netguard report <storage> <pcap> <output-dir> <local-ip> [more-ips]\n"
         << "  netguard propose <storage> <pcap> <local-ip> [more-ips]\n"
         << "  netguard profiles <storage>\n"
         << "  netguard audit <storage>\n"
@@ -52,9 +57,7 @@ std::set<std::string> collectIps(
     return addresses;
 }
 
-std::uint64_t parseVersion(
-    std::string_view value
-) {
+std::uint64_t parseVersion(std::string_view value) {
     std::uint64_t version = 0;
 
     auto [end, error] = std::from_chars(
@@ -94,7 +97,61 @@ std::string statusName(ProfileStatus status) {
     return "UNKNOWN";
 }
 
+std::vector<DeviceWindow> readWindows(
+    const std::string& capture,
+    const std::set<std::string>& localIps
+) {
+    auto observations =
+        PcapReader::read(capture, localIps);
+
+    auto windows = TrafficAggregator::aggregate(
+        observations,
+        windowSeconds
+    );
+
+    if (windows.empty()) {
+        throw std::runtime_error(
+            "No matching network traffic found."
+        );
+    }
+
+    return windows;
+}
+
+std::vector<DetectionResult> analyzeWindows(
+    const std::vector<DeviceWindow>& windows,
+    const BaselineStore& store
+) {
+    std::vector<DetectionResult> results;
+
+    results.reserve(windows.size());
+
+    for (const auto& window : windows) {
+
+        const auto* baseline =
+            store.active(window.deviceIp);
+
+        if (baseline != nullptr &&
+            baseline->windowSeconds != windowSeconds) {
+
+            throw std::runtime_error(
+                "Baseline window duration mismatch."
+            );
+        }
+
+        results.push_back(
+            AnomalyDetector::detect(
+                window,
+                baseline ? &baseline->profile : nullptr
+            )
+        );
+    }
+
+    return results;
+}
+
 void printDetection(const DetectionResult& result) {
+
     std::cout
         << "\n----------------------------------------\n"
         << "Device: " << result.deviceIp << '\n'
@@ -149,9 +206,8 @@ int main(int argc, char* argv[]) {
                 collectIps(argc, argv, 3)
             );
 
-            std::cout
-                << "Observations: "
-                << observations.size() << '\n';
+            std::cout << "Observations: "
+                      << observations.size() << '\n';
 
             for (const auto& item : observations) {
 
@@ -171,52 +227,14 @@ int main(int argc, char* argv[]) {
         }
 
         if ((command == "learn" ||
-             command == "analyze" ||
              command == "propose") && argc >= 5) {
 
             auto store = BaselineStore::load(argv[2]);
 
-            auto observations = PcapReader::read(
+            auto windows = readWindows(
                 argv[3],
                 collectIps(argc, argv, 4)
             );
-
-            auto windows = TrafficAggregator::aggregate(
-                observations,
-                windowSeconds
-            );
-
-            if (windows.empty()) {
-                throw std::runtime_error(
-                    "No matching network traffic found."
-                );
-            }
-
-            if (command == "analyze") {
-
-                for (const auto& window : windows) {
-
-                    const auto* baseline =
-                        store.active(window.deviceIp);
-
-                    if (baseline != nullptr &&
-                        baseline->windowSeconds != windowSeconds) {
-
-                        throw std::runtime_error(
-                            "Baseline window duration mismatch."
-                        );
-                    }
-
-                    auto result = AnomalyDetector::detect(
-                        window,
-                        baseline ? &baseline->profile : nullptr
-                    );
-
-                    printDetection(result);
-                }
-
-                return 0;
-            }
 
             auto profiles = BehaviorProfiler::learn(windows);
 
@@ -228,14 +246,63 @@ int main(int argc, char* argv[]) {
                     store.propose(profile, windowSeconds);
                 }
 
-                std::cout
-                    << "Processed profile: "
-                    << ip << '\n';
+                std::cout << "Processed profile: "
+                          << ip << '\n';
             }
 
             store.save(argv[2]);
 
             std::cout << "Baseline storage saved.\n";
+
+            return 0;
+        }
+
+        if (command == "analyze" && argc >= 5) {
+
+            auto store = BaselineStore::load(argv[2]);
+
+            auto windows = readWindows(
+                argv[3],
+                collectIps(argc, argv, 4)
+            );
+
+            auto results = analyzeWindows(windows, store);
+
+            for (const auto& result : results) {
+                printDetection(result);
+            }
+
+            return 0;
+        }
+
+        if (command == "report" && argc >= 6) {
+
+            auto store = BaselineStore::load(argv[2]);
+
+            const std::filesystem::path directory = argv[4];
+
+            auto windows = readWindows(
+                argv[3],
+                collectIps(argc, argv, 5)
+            );
+
+            auto results = analyzeWindows(windows, store);
+
+            ReportExporter::exportReports(
+                results, directory
+            );
+
+            DashboardExporter::exportDashboard(
+                results, directory
+            );
+
+            std::cout
+                << "\nSecurity report generated successfully.\n"
+                << "Total results: " << results.size() << '\n'
+                << "CSV: " << directory / "report.csv" << '\n'
+                << "JSON: " << directory / "report.json" << '\n'
+                << "Dashboard: "
+                << directory / "dashboard.html" << '\n';
 
             return 0;
         }
@@ -309,9 +376,8 @@ int main(int argc, char* argv[]) {
 
     } catch (const std::exception& error) {
 
-        std::cerr
-            << "NetGuard Error: "
-            << error.what() << '\n';
+        std::cerr << "NetGuard Error: "
+                  << error.what() << '\n';
 
         return 1;
     }
