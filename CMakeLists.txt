@@ -14,6 +14,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(netguard_core STATIC
     src/pcap_reader.cpp
+    src/traffic_aggregator.cpp
 )
 
 target_include_directories(netguard_core PUBLIC
