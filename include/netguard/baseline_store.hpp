@@ -4,6 +4,7 @@
 #include "netguard/behavior_profile.hpp"
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,13 @@ struct AuditEvent {
 
 class BaselineStore {
 public:
+    void save(const std::filesystem::path& path) const;
+
+    [[nodiscard]]
+    static BaselineStore load(
+        const std::filesystem::path& path
+    );
+
     void addInitial(
         const DeviceProfile& profile,
         std::uint64_t windowSeconds = 60
