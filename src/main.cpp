@@ -7,6 +7,7 @@
 #include "netguard/baseline_store.hpp"
 #include "netguard/report_exporter.hpp"
 #include "netguard/dashboard_exporter.hpp"
+#include "netguard/live_capture.hpp"
 
 #include <iostream>
 #include <string>
@@ -17,6 +18,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <system_error>
+#include <cstdint>
 
 using namespace netguard;
 
@@ -40,7 +42,10 @@ void printHelp() {
         << "  netguard audit <storage>\n"
         << "  netguard approve <storage> <device-ip> <version> <reason>\n"
         << "  netguard reject <storage> <device-ip> <version> <reason>\n"
-        << "  netguard rollback <storage> <device-ip> <version> <reason>\n";
+        << "  netguard rollback <storage> <device-ip> <version> <reason>\n"
+        << "  netguard interfaces\n"
+        << "  netguard capture <interface> <seconds> <output.pcap>\n"
+        << "  netguard monitor <storage> <interface> <seconds> <output.pcap> <report-dir> <local-ip> [more-ips]\n";
 }
 
 std::set<std::string> collectIps(
@@ -70,7 +75,7 @@ std::uint64_t parseVersion(std::string_view value) {
         end != value.data() + value.size() ||
         version == 0) {
         throw std::invalid_argument(
-            "Invalid baseline version."
+            "Invalid positive integer."
         );
     }
 
@@ -176,6 +181,27 @@ void printDetection(const DetectionResult& result) {
     }
 }
 
+void exportAllReports(
+    const std::vector<DetectionResult>& results,
+    const std::filesystem::path& directory
+) {
+    ReportExporter::exportReports(
+        results, directory
+    );
+
+    DashboardExporter::exportDashboard(
+        results, directory
+    );
+
+    std::cout
+        << "\nSecurity reports generated successfully.\n"
+        << "Total results: " << results.size() << '\n'
+        << "CSV: " << directory / "report.csv" << '\n'
+        << "JSON: " << directory / "report.json" << '\n'
+        << "Dashboard: "
+        << directory / "dashboard.html" << '\n';
+}
+
 } // anonymous namespace
 
 int main(int argc, char* argv[]) {
@@ -199,6 +225,107 @@ int main(int argc, char* argv[]) {
 
     try {
 
+        // Network interface discovery
+        if (command == "interfaces" && argc == 2) {
+
+            auto interfaces = LiveCapture::interfaces();
+
+            std::cout
+                << "\nAvailable Network Interfaces\n"
+                << "----------------------------\n";
+
+            for (const auto& interface : interfaces) {
+                std::cout
+                    << "Name: " << interface.name << '\n'
+                    << "Description: "
+                    << interface.description << "\n\n";
+            }
+
+            return 0;
+        }
+
+        // Live packet capture
+        if (command == "capture" && argc == 5) {
+
+            const auto seconds = parseVersion(argv[3]);
+
+            if (seconds > 3600) {
+                throw std::invalid_argument(
+                    "Maximum capture duration is 3600 seconds."
+                );
+            }
+
+            std::cout
+                << "Live packet capture started...\n"
+                << "Duration: " << seconds
+                << " seconds.\n" << std::flush;
+
+            const auto captured = LiveCapture::capture(
+                argv[2],
+                static_cast<std::uint32_t>(seconds),
+                argv[4]
+            );
+
+            std::cout
+                << "Capture completed.\n"
+                << "Packets captured: " << captured << '\n'
+                << "Output: " << argv[4] << '\n';
+
+            return 0;
+        }
+
+        // Live network monitoring
+        if (command == "monitor" && argc >= 8) {
+
+            auto store = BaselineStore::load(argv[2]);
+
+            const auto seconds = parseVersion(argv[4]);
+
+            if (seconds < 60 || seconds > 3600) {
+                throw std::invalid_argument(
+                    "Monitoring duration must be 60 to 3600 seconds."
+                );
+            }
+
+            const std::filesystem::path directory = argv[6];
+
+            std::cout
+                << "\n[NETGUARD LIVE MONITORING]\n"
+                << "Capture started...\n"
+                << "Monitoring duration: " << seconds
+                << " seconds.\n" << std::flush;
+
+            const auto captured = LiveCapture::capture(
+                argv[3],
+                static_cast<std::uint32_t>(seconds),
+                argv[5]
+            );
+
+            std::cout
+                << "Packets captured: " << captured << '\n'
+                << "Analyzing traffic...\n";
+
+            auto windows = readWindows(
+                argv[5],
+                collectIps(argc, argv, 7)
+            );
+
+            auto results = analyzeWindows(
+                windows, store
+            );
+
+            for (const auto& result : results) {
+                printDetection(result);
+            }
+
+            exportAllReports(results, directory);
+
+            std::cout << "Monitoring completed.\n";
+
+            return 0;
+        }
+
+        // Offline packet inspection
         if (command == "inspect" && argc >= 4) {
 
             auto observations = PcapReader::read(
@@ -210,7 +337,6 @@ int main(int argc, char* argv[]) {
                       << observations.size() << '\n';
 
             for (const auto& item : observations) {
-
                 std::cout
                     << item.deviceIp
                     << " | Peer: " << item.peerIp
@@ -226,6 +352,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
 
+        // Baseline learning and candidate creation
         if ((command == "learn" ||
              command == "propose") && argc >= 5) {
 
@@ -246,8 +373,9 @@ int main(int argc, char* argv[]) {
                     store.propose(profile, windowSeconds);
                 }
 
-                std::cout << "Processed profile: "
-                          << ip << '\n';
+                std::cout
+                    << "Processed profile: "
+                    << ip << '\n';
             }
 
             store.save(argv[2]);
@@ -257,6 +385,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
 
+        // Anomaly detection
         if (command == "analyze" && argc >= 5) {
 
             auto store = BaselineStore::load(argv[2]);
@@ -275,6 +404,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
 
+        // Dashboard and report generation
         if (command == "report" && argc >= 6) {
 
             auto store = BaselineStore::load(argv[2]);
@@ -288,31 +418,17 @@ int main(int argc, char* argv[]) {
 
             auto results = analyzeWindows(windows, store);
 
-            ReportExporter::exportReports(
-                results, directory
-            );
-
-            DashboardExporter::exportDashboard(
-                results, directory
-            );
-
-            std::cout
-                << "\nSecurity report generated successfully.\n"
-                << "Total results: " << results.size() << '\n'
-                << "CSV: " << directory / "report.csv" << '\n'
-                << "JSON: " << directory / "report.json" << '\n'
-                << "Dashboard: "
-                << directory / "dashboard.html" << '\n';
+            exportAllReports(results, directory);
 
             return 0;
         }
 
+        // Device profile history
         if (command == "profiles" && argc == 3) {
 
             auto store = BaselineStore::load(argv[2]);
 
             for (const auto& entry : store.history()) {
-
                 std::cout
                     << entry.profile.deviceIp
                     << " | Version: " << entry.version
@@ -325,12 +441,12 @@ int main(int argc, char* argv[]) {
             return 0;
         }
 
+        // Security audit history
         if (command == "audit" && argc == 3) {
 
             auto store = BaselineStore::load(argv[2]);
 
             for (const auto& event : store.auditLog()) {
-
                 std::cout
                     << event.timestamp
                     << " | Device: " << event.deviceIp
@@ -343,6 +459,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
 
+        // Review and version management
         if ((command == "approve" ||
              command == "reject" ||
              command == "rollback") && argc == 6) {
@@ -363,7 +480,8 @@ int main(int argc, char* argv[]) {
 
             store.save(argv[2]);
 
-            std::cout << "Baseline updated successfully.\n";
+            std::cout
+                << "Baseline updated successfully.\n";
 
             return 0;
         }
@@ -376,8 +494,9 @@ int main(int argc, char* argv[]) {
 
     } catch (const std::exception& error) {
 
-        std::cerr << "NetGuard Error: "
-                  << error.what() << '\n';
+        std::cerr
+            << "NetGuard Error: "
+            << error.what() << '\n';
 
         return 1;
     }
