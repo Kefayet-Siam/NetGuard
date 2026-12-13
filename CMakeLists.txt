@@ -20,6 +20,7 @@ add_library(netguard_core STATIC
     src/baseline_store.cpp
     src/baseline_persistence.cpp
     src/report_exporter.cpp
+    src/dashboard_exporter.cpp
 )
 
 target_include_directories(netguard_core PUBLIC
@@ -32,10 +33,7 @@ target_link_libraries(netguard PRIVATE netguard_core)
 
 foreach(target netguard_core netguard)
     if(MSVC)
-        target_compile_options(${target} PRIVATE
-            /W4
-            /utf-8
-        )
+        target_compile_options(${target} PRIVATE /W4 /utf-8)
     else()
         target_compile_options(${target} PRIVATE
             -Wall
