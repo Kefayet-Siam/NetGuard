@@ -36,6 +36,8 @@ target_include_directories(netguard_core PUBLIC
 
 if(NETGUARD_ENABLE_LIVE_CAPTURE)
 
+    find_package(Threads REQUIRED)
+
     find_path(PCAP_INCLUDE_DIR
         NAMES pcap.h pcap/pcap.h
         REQUIRED
@@ -51,7 +53,9 @@ if(NETGUARD_ENABLE_LIVE_CAPTURE)
     )
 
     target_link_libraries(
-        netguard_core PRIVATE ${PCAP_LIBRARY}
+        netguard_core PRIVATE
+        ${PCAP_LIBRARY}
+        Threads::Threads
     )
 
     target_compile_definitions(
@@ -68,11 +72,95 @@ endif()
 
 add_executable(netguard src/main.cpp)
 
-target_link_libraries(netguard PRIVATE netguard_core)
+target_link_libraries(
+    netguard PRIVATE netguard_core
+)
 
-foreach(target netguard_core netguard)
+set(netguard_targets netguard_core netguard)
+
+include(CTest)
+
+if(BUILD_TESTING)
+
+    add_executable(
+        netguard_tests
+        tests/functional_tests.cpp
+    )
+
+    target_link_libraries(
+        netguard_tests PRIVATE netguard_core
+    )
+
+    list(APPEND netguard_targets netguard_tests)
+
+    add_test(
+        NAME netguard_functional
+        COMMAND netguard_tests
+    )
+
+    set_tests_properties(
+        netguard_functional
+        PROPERTIES FIXTURES_SETUP sample_data
+    )
+
+    add_test(
+        NAME netguard_version
+        COMMAND netguard --version
+    )
+
+    add_test(
+        NAME netguard_cli_learn
+        COMMAND netguard learn
+            test-artifacts/cli.dat
+            test-artifacts/trusted.pcap
+            192.168.1.105
+    )
+
+    set_tests_properties(
+        netguard_cli_learn
+        PROPERTIES
+            FIXTURES_REQUIRED sample_data
+            FIXTURES_SETUP cli_baseline
+    )
+
+    add_test(
+        NAME netguard_cli_report
+        COMMAND netguard report
+            test-artifacts/cli.dat
+            test-artifacts/observed.pcap
+            test-artifacts/cli-report
+            192.168.1.105
+    )
+
+    set_tests_properties(
+        netguard_cli_report
+        PROPERTIES FIXTURES_REQUIRED cli_baseline
+    )
+
+    add_test(
+        NAME netguard_cli_discovery
+        COMMAND netguard discover
+            test-artifacts/trusted.pcap
+            192.168.1.0/24
+    )
+
+    set_tests_properties(
+        netguard_cli_discovery
+        PROPERTIES
+            FIXTURES_REQUIRED sample_data
+            PASS_REGULAR_EXPRESSION
+            "Observed IP addresses: 1"
+    )
+
+endif()
+
+foreach(target ${netguard_targets})
+
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W4 /utf-8)
+        target_compile_options(${target} PRIVATE
+            /W4
+            /utf-8
+        )
     else()
         target_compile_options(${target} PRIVATE
             -Wall
@@ -80,4 +168,5 @@ foreach(target netguard_core netguard)
             -Wpedantic
         )
     endif()
+
 endforeach()
