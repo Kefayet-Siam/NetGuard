@@ -1,4 +1,5 @@
 
+
 cmake_minimum_required(VERSION 3.20)
 
 project(NetGuard
@@ -11,14 +12,24 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+add_library(netguard_core STATIC
+    src/pcap_reader.cpp
+)
+
+target_include_directories(netguard_core PUBLIC
+    ${PROJECT_SOURCE_DIR}/include
+)
+
 add_executable(netguard src/main.cpp)
 
-if(MSVC)
-    target_compile_options(netguard PRIVATE /W4)
-else()
-    target_compile_options(netguard PRIVATE
-        -Wall
-        -Wextra
-        -Wpedantic
-    )
-endif()
+target_link_libraries(netguard PRIVATE netguard_core)
+
+foreach(target netguard_core netguard)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4)
+    else()
+        target_compile_options(${target} PRIVATE
+            -Wall -Wextra -Wpedantic
+        )
+    endif()
+endforeach()
