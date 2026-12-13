@@ -16,7 +16,7 @@ jobs:
 
     steps:
       - name: Checkout source code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Configure offline build
         run: cmake -S . -B build-offline -A x64 -DBUILD_TESTING=ON -DNETGUARD_ENABLE_LIVE_CAPTURE=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
@@ -92,14 +92,14 @@ jobs:
             Set-Content package-live/SHA256.txt
 
       - name: Upload offline package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: NetGuard-Windows-x64-Offline
           path: package-offline/
           if-no-files-found: error
 
       - name: Upload live capture package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: NetGuard-Windows-x64-Live
           path: package-live/
