@@ -1,9 +1,11 @@
 
 #include "netguard/pcap_reader.hpp"
+#include "netguard/ipv4_network.hpp"
 
 #include <array>
 #include <fstream>
 #include <stdexcept>
+#include <vector>
 
 namespace netguard {
 
@@ -47,9 +49,29 @@ std::vector<TrafficObservation> PcapReader::read(
 ) {
     if (localIps.empty()) {
         throw std::invalid_argument(
-            "At least one local IP is required."
+            "At least one local IP or subnet is required."
         );
     }
+
+    // Support individual IPv4 addresses and CIDR subnets.
+    std::vector<Ipv4Network> networks;
+
+    networks.reserve(localIps.size());
+
+    for (const auto& address : localIps) {
+        networks.emplace_back(address);
+    }
+
+    const auto isLocal = [&](const std::string& ip) {
+
+        for (const auto& network : networks) {
+            if (network.contains(ip)) {
+                return true;
+            }
+        }
+
+        return false;
+    };
 
     std::ifstream file(filePath, std::ios::binary);
 
@@ -65,7 +87,9 @@ std::vector<TrafficObservation> PcapReader::read(
         reinterpret_cast<char*>(header.data()),
         header.size()
     )) {
-        throw std::runtime_error("Invalid PCAP header.");
+        throw std::runtime_error(
+            "Invalid PCAP header."
+        );
     }
 
     const auto magic = read32(header.data(), false);
@@ -90,9 +114,11 @@ std::vector<TrafficObservation> PcapReader::read(
     }
 
     std::vector<TrafficObservation> observations;
+
     std::array<unsigned char, 16> packetHeader{};
 
     while (true) {
+
         file.read(
             reinterpret_cast<char*>(packetHeader.data()),
             packetHeader.size()
@@ -129,7 +155,7 @@ std::vector<TrafficObservation> PcapReader::read(
 
         std::vector<unsigned char> packet(capturedLength);
 
-        if (!file.read(
+        if (capturedLength > 0 && !file.read(
             reinterpret_cast<char*>(packet.data()),
             capturedLength
         )) {
@@ -170,7 +196,8 @@ std::vector<TrafficObservation> PcapReader::read(
 
         const auto* ip = packet.data() + offset;
 
-        unsigned int headerLength = (ip[0] & 0x0f) * 4;
+        unsigned int headerLength =
+            (ip[0] & 0x0f) * 4;
 
         if ((ip[0] >> 4) != 4 ||
             headerLength < 20 ||
@@ -179,10 +206,14 @@ std::vector<TrafficObservation> PcapReader::read(
         }
 
         auto sourceIp = readIp(ip + 12);
+
         auto destinationIp = readIp(ip + 16);
+
         auto protocol = identifyProtocol(ip[9]);
 
-        if (localIps.contains(sourceIp)) {
+        // Outbound traffic from a monitored IPv4 address.
+        if (isLocal(sourceIp)) {
+
             observations.push_back({
                 timestamp,
                 sourceIp,
@@ -194,7 +225,9 @@ std::vector<TrafficObservation> PcapReader::read(
             });
         }
 
-        if (localIps.contains(destinationIp)) {
+        // Inbound traffic to a monitored IPv4 address.
+        if (isLocal(destinationIp)) {
+
             observations.push_back({
                 timestamp,
                 destinationIp,
