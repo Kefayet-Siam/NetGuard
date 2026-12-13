@@ -1,5 +1,4 @@
 
-
 cmake_minimum_required(VERSION 3.20)
 
 project(NetGuard
@@ -19,7 +18,9 @@ add_library(netguard_core STATIC
     src/anomaly_detector.cpp
     src/alert_formatter.cpp
     src/baseline_store.cpp
+    src/baseline_persistence.cpp
 )
+
 target_include_directories(netguard_core PUBLIC
     ${PROJECT_SOURCE_DIR}/include
 )
@@ -30,10 +31,15 @@ target_link_libraries(netguard PRIVATE netguard_core)
 
 foreach(target netguard_core netguard)
     if(MSVC)
-    target_compile_options(${target} PRIVATE /W4 /utf-8)
+        target_compile_options(${target} PRIVATE
+            /W4
+            /utf-8
+        )
     else()
         target_compile_options(${target} PRIVATE
-            -Wall -Wextra -Wpedantic
+            -Wall
+            -Wextra
+            -Wpedantic
         )
     endif()
 endforeach()
