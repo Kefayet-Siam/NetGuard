@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <set>
+#include <map>
 #include <vector>
 #include <charconv>
 #include <filesystem>
@@ -33,6 +34,7 @@ void printHelp() {
         << "Available commands:\n"
         << "  netguard --version\n"
         << "  netguard --help\n"
+        << "  netguard discover <pcap> <local-subnet>\n"
         << "  netguard inspect <pcap> <local-ip> [more-ips]\n"
         << "  netguard learn <storage> <pcap> <local-ip> [more-ips]\n"
         << "  netguard analyze <storage> <pcap> <local-ip> [more-ips]\n"
@@ -138,7 +140,6 @@ std::vector<DetectionResult> analyzeWindows(
 
         if (baseline != nullptr &&
             baseline->windowSeconds != windowSeconds) {
-
             throw std::runtime_error(
                 "Baseline window duration mismatch."
             );
@@ -174,7 +175,6 @@ void printDetection(const DetectionResult& result) {
 
     for (const auto& message :
          AlertFormatter::explain(result)) {
-
         std::cout
             << "EN: " << message.english << '\n'
             << "BN: " << message.bangla << '\n';
@@ -224,6 +224,36 @@ int main(int argc, char* argv[]) {
     }
 
     try {
+
+        // Passive network device discovery
+        if (command == "discover" && argc == 4) {
+
+            auto observations = PcapReader::read(
+                argv[2],
+                {argv[3]}
+            );
+
+            std::map<std::string, std::size_t> devices;
+
+            for (const auto& observation : observations) {
+                ++devices[observation.deviceIp];
+            }
+
+            std::cout
+                << "\n[NETGUARD PASSIVE DEVICE DISCOVERY]\n"
+                << "Network: " << argv[3] << '\n'
+                << "Observed IP addresses: "
+                << devices.size() << "\n\n";
+
+            for (const auto& [ip, count] : devices) {
+                std::cout
+                    << "Device IP: " << ip
+                    << " | Observations: "
+                    << count << '\n';
+            }
+
+            return 0;
+        }
 
         // Network interface discovery
         if (command == "interfaces" && argc == 2) {
